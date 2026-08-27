@@ -31,6 +31,7 @@ func (b *Backend) IsAlive() bool {
 type LoadBalancer struct {
 	backends []*Backend
 	current  uint64
+	mu       sync.RWMutex
 }
 
 func NewLoadBalancer() *LoadBalancer {
@@ -40,29 +41,26 @@ func NewLoadBalancer() *LoadBalancer {
 }
 
 func (lb *LoadBalancer) AddBackend(b *Backend) {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
 	lb.backends = append(lb.backends, b)
 }
 
-func (lb *LoadBalancer) NextIndex() int {
-	return int(atomic.AddUint64(&lb.current, 1) % uint64(len(lb.backends)))
-}
-
-// GetNextPeer returns next active backend using lock-free atomic round-robin
+// GetNextPeer returns next active backend using round-robin
 func (lb *LoadBalancer) GetNextPeer() (*Backend, error) {
-	if len(lb.backends) == 0 {
+	lb.mu.RLock()
+	defer lb.mu.RUnlock()
+
+	n := len(lb.backends)
+	if n == 0 {
 		return nil, errors.New("no backends available")
 	}
 
-	next := lb.NextIndex()
-	l := len(lb.backends) + next
-
-	for i := next; i < l; i++ {
-		idx := i % len(lb.backends)
-		if lb.backends[idx].IsAlive() {
-			if i != next {
-				atomic.StoreUint64(&lb.current, uint64(idx))
-			}
-			return lb.backends[idx], nil
+	for i := 0; i < n; i++ {
+		idx := int(atomic.AddUint64(&lb.current, 1) % uint64(n))
+		b := lb.backends[idx]
+		if b.IsAlive() {
+			return b, nil
 		}
 	}
 
@@ -70,5 +68,7 @@ func (lb *LoadBalancer) GetNextPeer() (*Backend, error) {
 }
 
 func (lb *LoadBalancer) GetAllBackends() []*Backend {
+	lb.mu.RLock()
+	defer lb.mu.RUnlock()
 	return lb.backends
 }
