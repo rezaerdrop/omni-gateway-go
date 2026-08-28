@@ -21,12 +21,14 @@ func main() {
 	var rateLimit float64
 	var burstLimit float64
 	var healthInterval time.Duration
+	var trustProxy bool
 
 	flag.IntVar(&port, "port", 8080, "Gateway listener port")
 	flag.StringVar(&backendsList, "backends", "http://localhost:8000,http://localhost:8001", "Comma-separated upstream backend URLs")
 	flag.Float64Var(&rateLimit, "rate", 100.0, "Allowed requests per second per IP")
 	flag.Float64Var(&burstLimit, "burst", 200.0, "Allowed token burst capacity per IP")
 	flag.DurationVar(&healthInterval, "health-interval", 10*time.Second, "Health check interval for backends")
+	flag.BoolVar(&trustProxy, "trust-proxy", false, "Trust X-Forwarded-For/X-Real-IP headers (enable ONLY behind a trusted reverse proxy)")
 	flag.Parse()
 
 	// Env fallback
@@ -57,7 +59,7 @@ func main() {
 	// Start background health checking
 	health.StartHealthCheck(lb, healthInterval)
 
-	handler := proxy.NewGatewayHandler(lb, rateLimit, burstLimit)
+	handler := proxy.NewGatewayHandler(lb, rateLimit, burstLimit, trustProxy)
 
 	server := &http.Server{
 		Addr:         fmt.Sprintf(":%d", port),

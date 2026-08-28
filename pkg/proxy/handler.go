@@ -11,30 +11,37 @@ import (
 )
 
 type GatewayHandler struct {
-	lb      *balancer.LoadBalancer
-	limiter *limiter.IPRateLimiter
+	lb         *balancer.LoadBalancer
+	limiter    *limiter.IPRateLimiter
+	trustProxy bool // only trust X-Forwarded-For when behind a trusted reverse proxy
 }
 
-func NewGatewayHandler(lb *balancer.LoadBalancer, rate float64, burst float64) *GatewayHandler {
+func NewGatewayHandler(lb *balancer.LoadBalancer, rate float64, burst float64, trustProxy bool) *GatewayHandler {
 	return &GatewayHandler{
-		lb:      lb,
-		limiter: limiter.NewIPRateLimiter(rate, burst),
+		lb:         lb,
+		limiter:    limiter.NewIPRateLimiter(rate, burst),
+		trustProxy: trustProxy,
 	}
 }
 
-func getClientIP(r *http.Request) string {
-	// Check X-Forwarded-For
-	xff := r.Header.Get("X-Forwarded-For")
-	if xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
+// getClientIP returns the true client IP. By default it uses RemoteAddr only
+// (unspoofable). X-Forwarded-For is honored ONLY when the gateway sits behind
+// a trusted proxy and trustProxy is enabled, otherwise it is a trivial
+// rate-limit bypass vector.
+func (gh *GatewayHandler) getClientIP(r *http.Request) string {
+	if gh.trustProxy {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			if parts := strings.Split(xff, ","); len(parts) > 0 {
+				if ip := strings.TrimSpace(parts[0]); ip != "" {
+					return ip
+				}
+			}
+		}
+		if xri := r.Header.Get("X-Real-IP"); xri != "" {
+			return strings.TrimSpace(xri)
+		}
 	}
-	// Check X-Real-IP
-	xri := r.Header.Get("X-Real-IP")
-	if xri != "" {
-		return strings.TrimSpace(xri)
-	}
-	// Fallback RemoteAddr
+
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
@@ -52,7 +59,7 @@ func (gh *GatewayHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 1. Rate Limiting Check
-	clientIP := getClientIP(r)
+	clientIP := gh.getClientIP(r)
 	tb := gh.limiter.GetLimiter(clientIP)
 	if !tb.Allow() {
 		w.Header().Set("Content-Type", "application/json")
@@ -78,7 +85,6 @@ func (gh *GatewayHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		peer.ReverseProxy = rp
 	}
 
-	// Set standard proxy headers
 	r.Header.Set("X-Forwarded-Host", r.Host)
 	r.Header.Set("X-Gateway-Engine", "OmniGateway/Go")
 
